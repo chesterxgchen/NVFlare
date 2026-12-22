@@ -688,11 +688,10 @@ def test_statistics_distinguish_counts_from_withheld_histograms(lab, capsys):
 def test_comparison_uses_the_original_course_code(exercise, reference):
     compare = load_module("compare_runs")
     manual = compare.REFERENCE / exercise
-    original = {"pytorch": "client_evaluate.py", "image": "stats.py", "tabular": "stats.py"}.get(exercise, "client.py")
+    original = "client_evaluate.py" if exercise == "pytorch" else "client.py"
     assert (manual / "client.py").read_bytes() == (reference / original).read_bytes()
     if exercise != "pytorch":
-        expected = (reference / "job.py").read_text().replace("from stats import ", "from client import ")
-        assert (manual / "job.py").read_text() == expected
+        assert (manual / "job.py").read_bytes() == (reference / "job.py").read_bytes()
     html = compare.comparison_html(exercise, "client.py", "<script>malicious()</script>")
     assert "<script>" not in html and "&lt;script&gt;" in html
 

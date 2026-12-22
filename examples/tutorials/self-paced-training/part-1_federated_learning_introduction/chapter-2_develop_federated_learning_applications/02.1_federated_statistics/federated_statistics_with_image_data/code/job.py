@@ -14,7 +14,7 @@
 
 import argparse
 
-from stats import ImageStatistics
+from client import ImageStatistics
 
 from nvflare.recipe import SimEnv
 from nvflare.recipe.fedstats import FedStatsRecipe
