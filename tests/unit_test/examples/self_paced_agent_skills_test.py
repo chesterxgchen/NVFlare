@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import textwrap
 from dataclasses import replace
 from pathlib import Path
@@ -686,11 +687,35 @@ def test_statistics_distinguish_counts_from_withheld_histograms(lab, capsys):
 )
 def test_comparison_uses_the_original_course_code(exercise, reference):
     compare = load_module("compare_runs")
-    for name in ("job.py", compare.CLIENTS[exercise]):
-        assert (compare.REFERENCE / exercise / name).read_bytes() == (reference / name).read_bytes()
+    manual = compare.REFERENCE / exercise
+    original = {"pytorch": "client_evaluate.py", "image": "stats.py", "tabular": "stats.py"}.get(exercise, "client.py")
+    assert (manual / "client.py").read_bytes() == (reference / original).read_bytes()
+    if exercise != "pytorch":
+        expected = (reference / "job.py").read_text().replace("from stats import ", "from client import ")
+        assert (manual / "job.py").read_text() == expected
     html = compare.comparison_html(exercise, "client.py", "<script>malicious()</script>")
     assert "<script>" not in html and "&lt;script&gt;" in html
-    assert "Generated" in html and "Hand-written" in html
+
+
+def test_pytorch_reference_exports_client_with_final_evaluation_by_default(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    compare = load_module("compare_runs")
+    folder = tmp_path / "reference"
+    assert compare._reference_command("pytorch", None, folder) == []
+    monkeypatch.chdir(folder)
+    monkeypatch.syspath_prepend(str(folder))
+    spec = importlib.util.spec_from_file_location("model", folder / "model.py")
+    model = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "model", model)
+    spec.loader.exec_module(model)
+    job = load_module("reference/pytorch/job")
+    job.create_recipe().export(str(tmp_path / "exported"))
+    server = json.loads(next((tmp_path / "exported").rglob("config_fed_server.json")).read_text())
+    assert server["workflows"][-1]["path"].endswith(".CrossSiteModelEval")
+    path = next((tmp_path / "exported").rglob("config_fed_client.json"))
+    client = json.loads(path.read_text())
+    assert client["executors"][0]["executor"]["args"]["task_script_path"] == "client.py"
+    assert (path.parent.parent / "custom/client.py").read_bytes() == (folder / "client.py").read_bytes()
 
 
 def test_auxiliary_metrics_keep_preview_and_comparison_available(lab, tmp_path, monkeypatch):
@@ -793,7 +818,7 @@ def test_reference_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
     # Exercise the actual conversion and histogram without requiring MONAI in the unit suite.
     data = Mock()
     with patch.dict("sys.modules", {"monai.data": data, "monai.transforms": Mock()}):
-        stats = load_module("reference/image/stats").ImageStatistics()
+        stats = load_module("reference/image/client").ImageStatistics()
     images = {"gray": Image.new("L", (2, 2), 200), "rgb": Image.new("RGB", (2, 2), (255, 0, 0))}
     stats.data_list = {"train": [{"image": name} for name in images]}
     with patch.object(stats, "_load_data_list"):
@@ -981,7 +1006,10 @@ def test_notebook_agent_matrix(lab, monkeypatch, tmp_path, capsys, name, exercis
     project = invoke.call_args.kwargs["project_dir"]
     assert project.parent == {"pi": shared.resolve(), "devin": tmp_path / "nvflare-devin"}.get(name, tmp_path)
     previews = [call.args[0] for call in lab.panel_display.call_args_list]
-    assert len(previews) == 2 and "# generated client.py" in previews[0] and "# generated job.py" in previews[1]
+    assert len(previews) == 2
+    for filename, preview in zip(("client.py", "job.py"), previews):
+        assert f"# generated {filename}" in preview
+        assert f"Generated · {filename}" in preview and f"Hand-written · {filename}" in preview
     assert "Run and compare" in capsys.readouterr().out
     lab.compare_button.assert_called_once_with(project, exercise, on_first_run=ANY, credentials={}, inputs=ANY)
     assert not lab._previous_runs

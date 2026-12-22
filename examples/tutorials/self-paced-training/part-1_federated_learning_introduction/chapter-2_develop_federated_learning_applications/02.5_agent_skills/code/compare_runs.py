@@ -31,13 +31,6 @@ from nvflare.tool.notebook.progress import Progress
 CODE = Path(__file__).resolve().parent
 REFERENCE = CODE / "reference"
 JOB_TIMEOUT = 15 * 60
-CLIENTS = {
-    "pytorch": "client_evaluate.py",
-    "lightning": "client.py",
-    "huggingface": "client.py",
-    "tabular": "stats.py",
-    "image": "stats.py",
-}
 RESULTS = {"tabular": "adults_stats.json", "image": "image_stats.json"}
 SITE_METRICS = {
     "pytorch": ("accuracy",),
@@ -58,9 +51,10 @@ GUIDES = {
 
 def comparison_html(exercise, filename, generated):
     """Show source as escaped text. Never import generated code into the notebook."""
+    if filename not in ("client.py", "job.py"):
+        raise ValueError("Expected client.py or job.py")
     client = filename == "client.py"
-    name = CLIENTS[exercise] if client else "job.py"
-    manual = (REFERENCE / exercise / name).read_text(encoding="utf-8")
+    manual = (REFERENCE / exercise / filename).read_text(encoding="utf-8")
     title = "Compare the clients" if client else "Compare the jobs"
     guide = GUIDES[exercise] if client else "Compare the recipe, sites and simulation settings."
 
@@ -83,7 +77,7 @@ def comparison_html(exercise, filename, generated):
         f"<details {'open' if client else ''}><summary><b>{title}</b></summary><p>{guide}</p>"
         "<div style='display:flex;flex-wrap:wrap;gap:12px'>"
         + column(f"Generated · {filename}", generated)
-        + column(f"Hand-written · {name}", manual)
+        + column(f"Hand-written · {filename}", manual)
         + "</div></details>"
     )
 
@@ -97,7 +91,6 @@ def _reference_command(exercise, inputs, folder):
         shutil.copyfile(CODE / exercise / "model.py", folder / "model.py")
         if exercise == "pytorch":
             shutil.copyfile(CODE / exercise / "prepare_data.py", folder / "prepare_data.py")
-            return ["--client-script", "client_evaluate.py"]
         return []
 
     # These inputs were captured before the agent could modify its copy.
