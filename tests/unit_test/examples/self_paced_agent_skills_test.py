@@ -253,11 +253,11 @@ def test_compare_custom_runs_to_lesson_without_failing_on_prompt_changes(lab, ca
     import compare_runs as compare
 
     row = json.dumps({"round": 0, "sites": [{"name": "site-1"}], "aggregated_metrics": [{"name": "acc", "value": 0.5}]})
-    lab._show_rounds(compare.parse_rounds(row), "pytorch")
+    lab._show_rounds(compare.parse_rounds("pytorch", row), "pytorch")
     output = capsys.readouterr().out
     assert "reference lesson uses 3" in output and "different sites" in output
     with pytest.raises(ValueError, match="Missing round metrics"):
-        compare.parse_rounds(row + "\n" + row)
+        compare.parse_rounds("pytorch", row + "\n" + row)
 
 
 def test_empty_prompt_stops_before_preparation(lab, tmp_path):
@@ -693,6 +693,41 @@ def test_comparison_uses_the_original_course_code(exercise, reference):
     assert "Generated" in html and "Hand-written" in html
 
 
+def test_auxiliary_metrics_keep_preview_and_comparison_available(lab, tmp_path, monkeypatch):
+    import compare_runs as compare
+
+    monkeypatch.setitem(lab.sys.modules, "IPython.display", Mock())
+    monkeypatch.setattr(lab, "panel_display", Mock())
+    monkeypatch.setattr(lab, "compare_button", Mock())
+    (tmp_path / "source").mkdir()
+    for name in ("client.py", "job.py"):
+        (tmp_path / "source" / name).touch()
+    path = tmp_path / "workspace/job/server/simulate_job/metrics/round_metrics.jsonl"
+    path.parent.mkdir(parents=True)
+    row = {
+        "round": 0,
+        "aggregated_metrics": [{"name": "accuracy", "value": 70.0}, {"name": "ready", "value": True}],
+        "sites": [
+            {
+                "name": "site-1",
+                "metrics": [{"name": "accuracy", "value": 80.0}, {"name": "passed", "value": True}],
+            },
+            {
+                "name": "site-2",
+                "metrics": [{"name": "accuracy", "value": 60.0}, {"name": "split", "value": "validation"}],
+            },
+        ],
+    }
+    path.write_text(json.dumps(row))
+    assert lab._show_results(tmp_path, "pytorch", {})
+    lab.compare_button.assert_called_once()
+    metrics = compare.measure_run("pytorch", tmp_path / "workspace")
+    assert metrics["Round 1 · accuracy"] == 70.0
+    assert metrics["Round 1 · site-1 · accuracy"] == 80.0
+    assert metrics["Round 1 · site-2 · accuracy"] == 60.0
+    assert "validation" not in str(metrics)
+
+
 @pytest.mark.parametrize("exercise,metric", [("pytorch", "accuracy"), ("lightning", "val_acc")])
 def test_equal_aggregate_does_not_hide_swapped_site_scores(lab, tmp_path, capsys, exercise, metric):
     import compare_runs as compare
@@ -712,7 +747,7 @@ def test_equal_aggregate_does_not_hide_swapped_site_scores(lab, tmp_path, capsys
     path = tmp_path / "job/server/simulate_job/metrics/round_metrics.jsonl"
     path.parent.mkdir(parents=True)
     generated = measure(0.8, 0.6)
-    lab._show_rounds(compare.parse_rounds(path.read_text()), exercise)
+    lab._show_rounds(compare.parse_rounds(exercise, path.read_text()), exercise)
     assert f"site-1 · {metric}=0.8, site-2 · {metric}=0.6" in capsys.readouterr().out
     manual = measure(0.6, 0.8)
     assert generated[f"Round 1 · {metric}"] == manual[f"Round 1 · {metric}"] == 0.7
@@ -742,7 +777,7 @@ def test_huggingface_comparison_keeps_site_metrics_and_omits_timings(lab, tmp_pa
     file.write_text(json.dumps(row))
     import compare_runs as compare
 
-    lab._show_rounds(compare.parse_rounds(file.read_text()), "huggingface")
+    lab._show_rounds(compare.parse_rounds("huggingface", file.read_text()), "huggingface")
     output = capsys.readouterr().out
     metrics = compare.measure_run("huggingface", tmp_path)
     assert metrics["Round 1 · eval_accuracy"] == 0.5
@@ -770,9 +805,10 @@ def test_reference_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
     # Red has grayscale intensity 76. Counting channels would produce 12 samples for the RGB image.
     assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
     assert stats.failure_count("train", "intensity") == 0
-    stats.loader.side_effect = [images["gray"], OSError(), images["gray"], OSError()]
-    for _ in range(2):
+    for error in (OSError(), EOFError(), Image.DecompressionBombError()):
+        stats.loader.side_effect = [images["gray"], error]
         histogram = stats.histogram("train", "intensity", 4, 0, 256)
+        assert stats.count("train", "intensity") == 2
         assert sum(b.sample_count for b in histogram.bins) == 4
         assert stats.failure_count("train", "intensity") == 1
     stats.loader.side_effect = TypeError("loader bug")

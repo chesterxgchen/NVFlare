@@ -62,6 +62,35 @@ def test_comparison_uses_fresh_results_and_both_site_weights(compare, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "exercise,site,name,value",
+    [
+        ("pytorch", False, "accuracy", True),
+        ("pytorch", True, "accuracy", "70"),
+        ("lightning", True, "val_acc", False),
+        ("lightning", False, "val_loss", True),
+        ("huggingface", True, "eval_loss", "unknown"),
+        ("huggingface", False, "eval_accuracy", float("nan")),
+        ("pytorch", False, "split", "validation"),
+        ("pytorch", True, "extra", ["invalid"]),
+        ("pytorch", True, "extra", float("inf")),
+    ],
+)
+def test_reject_invalid_lesson_scores_and_unsupported_auxiliary_metrics(compare, tmp_path, exercise, site, name, value):
+    path = tmp_path / "job/server/simulate_job/metrics/round_metrics.jsonl"
+    path.parent.mkdir(parents=True)
+    row = {
+        "round": 0,
+        "sites": [{"name": "site-1", "metrics": []}],
+        "aggregated_metrics": [{"name": "loss", "value": 1}],
+    }
+    group = row["sites"][0]["metrics"] if site else row["aggregated_metrics"]
+    group.append({"name": name, "value": value})
+    path.write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="round_metrics.jsonl"):
+        compare.measure_run(exercise, tmp_path)
+
+
+@pytest.mark.parametrize(
     "failures, failed, readable", [({"train": 1}, 1, 1024), ({"train": 0}, 0, 1025), ({}, "unavailable", "unavailable")]
 )
 def test_image_counts_include_only_reported_load_failures(compare, tmp_path, failures, failed, readable):

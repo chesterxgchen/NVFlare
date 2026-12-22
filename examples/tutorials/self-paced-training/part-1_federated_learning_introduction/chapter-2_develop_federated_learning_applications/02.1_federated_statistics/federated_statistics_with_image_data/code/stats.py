@@ -19,6 +19,7 @@ from typing import Optional
 import numpy as np
 from monai.data import PILReader, load_decathlon_datalist
 from monai.transforms import LoadImage
+from PIL import Image
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
@@ -102,7 +103,7 @@ class ImageStatistics(Statistics):
         for entry in self.data_list[dataset_name]:
             try:
                 image = self.loader(entry["image"])
-            except (OSError, EOFError) as exc:
+            except (OSError, EOFError, Image.DecompressionBombError) as exc:
                 failures += 1
                 self.logger.warning("Skipping unreadable image %s (%s)", entry["image"], type(exc).__name__)
                 continue

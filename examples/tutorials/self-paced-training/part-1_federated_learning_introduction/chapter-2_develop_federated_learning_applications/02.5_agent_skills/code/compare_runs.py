@@ -233,7 +233,25 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def parse_rounds(content, credentials=None):
+def _validate_metrics(metrics, numeric_names, *, site=False):
+    """Match MetricsArtifactWriter's scalar types while keeping lesson scores numeric."""
+    if not isinstance(metrics, list):
+        raise ValueError("Invalid metric list.")
+    for metric in metrics:
+        name, value = metric["name"], metric["value"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Invalid metric name.")
+        if _number(value):
+            continue
+        # The writer accepts Boolean flags at both levels, and text only at sites.
+        if name in numeric_names or not (isinstance(value, bool) or (site and isinstance(value, str))):
+            raise ValueError("Invalid measurement.")
+
+
+def parse_rounds(exercise, content, credentials=None):
+    numeric_names = SITE_METRICS[exercise]
+    if exercise == "lightning":
+        numeric_names += ("val_loss",)  # Compared in the aggregate alongside val_acc.
     rows = [checked_json(line, credentials) for line in content.splitlines() if line.strip()]
     if not rows:
         raise ValueError("Missing round metrics.")
@@ -247,14 +265,11 @@ def parse_rounds(content, credentials=None):
         if len(set(names)) != len(names) or not all(isinstance(n, str) and n.strip() for n in names):
             raise ValueError("Missing or duplicate sites.")
         metrics = row["aggregated_metrics"]
-        if not metrics:
+        _validate_metrics(metrics, numeric_names)
+        if not any(_number(metric["value"]) for metric in metrics):
             raise ValueError("Missing measurements.")
-        for group in [metrics, *(site.get("metrics", []) for site in sites)]:
-            if not isinstance(group, list):
-                raise ValueError("Invalid metric list.")
-            for metric in group:
-                if not isinstance(metric["name"], str) or not metric["name"] or not _number(metric["value"]):
-                    raise ValueError("Invalid measurement.")
+        for site in sites:
+            _validate_metrics(site.get("metrics", []), numeric_names, site=True)
     return rows
 
 
@@ -299,7 +314,7 @@ def read_result(exercise, workspace, credentials=None, *, optional=False):
         if exercise in RESULTS:
             data = _statistics(content, exercise, credentials)
         else:
-            data = parse_rounds(content, credentials)
+            data = parse_rounds(exercise, content, credentials)
     except CredentialInResult:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
