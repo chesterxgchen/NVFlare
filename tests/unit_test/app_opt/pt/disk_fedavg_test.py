@@ -218,6 +218,48 @@ def test_invalid_contribution_releases_refs_without_publication(tmp_path, bad):
     assert not any((tmp_path / name).exists() for name in ("one", "bad"))
 
 
+@pytest.mark.parametrize("default_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("kind", [ParamsType.FULL, ParamsType.DIFF])
+def test_integer_counter_checkpoint_matches_accumulator_dtype(tmp_path, default_dtype, kind):
+    original_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(default_dtype)
+        aggr = aggregator(tmp_path)
+        key = "num_batches_tracked"
+        if kind == ParamsType.DIFF:
+            base = refs(tmp_path, "initial", {key: torch.tensor(5)}, owned=False)
+            aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+        for client in ("site-1", "site-2"):
+            params = refs(tmp_path, client, {key: torch.tensor(40000)})
+            aggr.accept_model(model(params, client=client, kind=kind))
+
+        counter = aggr.aggregate_model().params[key].materialize()
+        assert counter.dtype == (torch.float64 if default_dtype == torch.float64 else torch.float32)
+        assert counter.item() == (40005 if kind == ParamsType.DIFF else 40000)
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+
+@pytest.mark.parametrize("default_dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("promoted_diff", [False, True])
+def test_diff_accepts_previous_counter_promotion(tmp_path, default_dtype, promoted_diff):
+    original_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(default_dtype)
+        aggr = aggregator(tmp_path)
+        base_dtype, diff_dtype = (torch.int64, default_dtype) if promoted_diff else (default_dtype, torch.int64)
+        base = refs(tmp_path, "initial", {"count": torch.tensor(4, dtype=base_dtype)}, owned=False)
+        aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+        params = refs(tmp_path, "update", {"count": torch.tensor(2, dtype=diff_dtype)})
+        aggr.accept_model(model(params, kind=ParamsType.DIFF))
+
+        result = aggr.aggregate_model().params["count"].materialize()
+        assert result.dtype == (default_dtype if promoted_diff else torch.float32)
+        assert result.item() == 6
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+
 @pytest.mark.parametrize("dtype", [torch.int64, torch.bool])
 @pytest.mark.parametrize("promoted_diff", [False, True])
 def test_multiple_diff_rounds_accept_promoted_integer_base(tmp_path, dtype, promoted_diff):

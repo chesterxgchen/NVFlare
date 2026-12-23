@@ -36,6 +36,7 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    get_pytorch_integral_accumulator_dtype,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -63,11 +64,19 @@ def _model_path(fl_ctx, name):
     return os.path.join(root, name)
 
 
-def _weighted_metadata(item):
+def _weighted_metadata(item, integral_dtype=None):
     if item.dtype.startswith(("F", "BF", "C")):
         return item
-    dtype = torch.get_default_dtype()
+    dtype = integral_dtype if integral_dtype is not None else get_pytorch_integral_accumulator_dtype()
     return TensorMetadata(item.shape, safetensors_dtype(dtype), math.prod(item.shape) * dtype.itemsize)
+
+
+def _compatible_diff_metadata(base, update):
+    if _weighted_metadata(base) == _weighted_metadata(update):
+        return True
+    # Older checkpoints and updates promoted counters to the process default, even for FP16/BF16.
+    previous_dtype = torch.get_default_dtype()
+    return _weighted_metadata(base, previous_dtype) == _weighted_metadata(update, previous_dtype)
 
 
 class DiskFedAvgAggregator(ModelAggregator):
@@ -225,7 +234,7 @@ class DiskFedAvgAggregator(ModelAggregator):
                 if not base or not all(isinstance(ref, _LazyRef) for ref in base.values()):
                     raise TypeError("disk-backed DIFF aggregation requires a lazy global model")
                 for key, item in self._metadata.items():
-                    if key not in base or _weighted_metadata(base[key].get_metadata()) != _weighted_metadata(item):
+                    if key not in base or not _compatible_diff_metadata(base[key].get_metadata(), item):
                         raise ValueError(f"DIFF tensor '{key}' does not match the global model")
             metadata = {
                 key: _weighted_metadata(self._metadata[key]) if key in self._metadata else base[key].get_metadata()

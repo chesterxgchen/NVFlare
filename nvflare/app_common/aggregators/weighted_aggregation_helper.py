@@ -17,6 +17,13 @@ import threading
 from typing import Any, Callable, Dict, Optional, Set
 
 
+def get_pytorch_integral_accumulator_dtype():
+    """Return the dtype shared by integral PyTorch accumulators and their checkpoint metadata."""
+    import torch
+
+    return torch.promote_types(torch.float32, torch.get_default_dtype())
+
+
 def _is_aggregatable_metric_value(v: Any) -> bool:
     """Return True if the metric value supports weighted aggregation (v * weight and addition).
 
@@ -235,15 +242,16 @@ class WeightedAggregationHelper(object):
                     # We must create a copy to avoid mutating caller's input tensors
                     if self._is_pytorch_tensor(v):
                         if not v.is_floating_point() and not v.is_complex():
-                            import torch
-
-                            dtype = torch.promote_types(torch.float32, torch.get_default_dtype())
-                            v = v.to(dtype=dtype)
-                        if self.weigh_by_local_iter:
+                            # Changing dtype creates an owned copy, so weighting can reuse its storage.
+                            total = v.to(dtype=get_pytorch_integral_accumulator_dtype())
+                            if self.weigh_by_local_iter:
+                                total.mul_(weight)
+                            self.total[k] = total
+                        elif self.weigh_by_local_iter:
                             # Weigh by local iter: create weighted copy (multiply by weight)
-                            self.total[k] = v.mul(float(weight))
+                            self.total[k] = v.mul(weight)
                         else:
-                            self.total[k] = v.mul(1.0)
+                            self.total[k] = v.clone()
                     else:
                         # Fallback for non-PyTorch tensors
                         if self.weigh_by_local_iter:
