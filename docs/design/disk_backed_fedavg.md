@@ -44,10 +44,13 @@ parameters must have compatible shapes and NumPy-supported dtypes.
 
 FULL/DIFF, partial keys, exclusions, scalar metrics/statistics and early stopping are
 supported. Weights combine site weight and NUM_STEPS_CURRENT_ROUND. Shared keys must
-match shape/dtype. Each key uses the existing FedAvg weighted aggregation helper,
-preserving its dtype and rounding behavior; integer/bool averages become floating
-point. DIFF accepts this promotion when matching the base and
-preserves untouched keys. A rejected contribution fails the round without publication.
+match shape/dtype. Each key uses the FedAvg weighted aggregation helper. Integer
+and boolean tensors accumulate in FP32, or FP64 when that is the PyTorch default.
+Under FP16 or BF16 defaults, the server records the previous counter dtype in
+optional safetensors metadata. This lets DIFF accept an older client's counter
+update after a checkpoint reload while keeping dtype checks for ordinary floating
+weights. The server ignores promotion metadata from clients. DIFF preserves
+untouched keys. A rejected contribution fails the round without publication.
 Initial weights may be monolithic or sharded safetensors; directories/indexes require
 absolute server paths. Relative monolithic files use existing recipe bundling.
 

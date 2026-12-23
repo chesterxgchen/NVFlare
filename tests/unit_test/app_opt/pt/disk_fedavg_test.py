@@ -260,6 +260,47 @@ def test_diff_accepts_previous_counter_promotion(tmp_path, default_dtype, promot
         torch.set_default_dtype(original_dtype)
 
 
+@pytest.mark.parametrize("default_dtype", [torch.float16, torch.bfloat16])
+def test_promoted_counter_accepts_legacy_diff_after_reload(tmp_path, default_dtype):
+    original_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(default_dtype)
+        aggr = aggregator(tmp_path)
+        persistor = disk.DiskFedAvgPersistor("unused")
+        initial = {"count": torch.tensor(4), "weight": torch.tensor(4.0, dtype=torch.float32)}
+        base = refs(tmp_path, "initial", initial, owned=False)
+        aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+        aggr.accept_model(model(refs(tmp_path, "first", {"count": torch.tensor(2)}), kind=ParamsType.DIFF))
+        persistor.save_model(make_model_learnable(aggr.aggregate_model().params, {}), aggr.fl_ctx)
+
+        aggr = aggregator(tmp_path)
+        saved = persistor.load_model(aggr.fl_ctx)
+        aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, saved, private=True, sticky=True)
+        aggr.accept_model(model(refs(tmp_path, "wrong", {"weight": torch.tensor(2.0)}), kind=ParamsType.DIFF))
+        with pytest.raises(ValueError, match="does not match the global model"):
+            aggr.aggregate_model()
+
+        aggr.accept_model(model(refs(tmp_path, "second", {"count": torch.tensor(2.0)}), kind=ParamsType.DIFF))
+        result = aggr.aggregate_model().params["count"].materialize()
+        assert result.dtype == torch.float32
+        assert result.item() == 8
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+
+def test_client_cannot_mark_a_float_weight_as_a_promoted_counter(tmp_path):
+    aggr = aggregator(tmp_path)
+    path = tmp_path / "client.safetensors"
+    save_file({"w": torch.ones(1, dtype=torch.float32)}, path, metadata={"nvflare_legacy_counter_dtype.w": "F16"})
+    aggr.accept_model(model(safetensors_refs(str(path))))
+    base = aggr.aggregate_model().params
+    assert base["w"].get_metadata().legacy_counter_dtype is None
+    aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+    aggr.accept_model(model(refs(tmp_path, "diff", {"w": torch.ones(1, dtype=torch.float16)}), kind=ParamsType.DIFF))
+    with pytest.raises(ValueError, match="does not match the global model"):
+        aggr.aggregate_model()
+
+
 @pytest.mark.parametrize("dtype", [torch.int64, torch.bool])
 @pytest.mark.parametrize("promoted_diff", [False, True])
 def test_multiple_diff_rounds_accept_promoted_integer_base(tmp_path, dtype, promoted_diff):

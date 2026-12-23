@@ -35,7 +35,7 @@ import shutil
 import struct
 import uuid
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Iterable, Mapping, Optional, Tuple
 
@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 _HEADER_SIZE_FIELD = 8
 _MODEL_ID = "nvflare_model_id"
+_COUNTER_DTYPE_PREFIX = "nvflare_legacy_counter_dtype."
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,8 @@ class TensorMetadata:
     shape: Tuple[int, ...]
     dtype: str
     nbytes: int
+    # Server checkpoint provenance is independent of the physical tensor layout.
+    legacy_counter_dtype: Optional[str] = field(default=None, compare=False)
 
 
 def read_safetensors_header(data: bytes) -> dict:
@@ -84,6 +87,8 @@ def _encode_header(metadata: Mapping[str, TensorMetadata]) -> bytes:
     for key, item in metadata.items():
         if key == "__metadata__":
             raise ValueError("'__metadata__' is reserved by safetensors")
+        if item.legacy_counter_dtype:
+            header["__metadata__"][_COUNTER_DTYPE_PREFIX + key] = item.legacy_counter_dtype
         header[key] = {"dtype": item.dtype, "shape": list(item.shape), "data_offsets": [offset, offset + item.nbytes]}
         offset += item.nbytes
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
@@ -100,11 +105,16 @@ def read_safetensors_metadata(source: str | bytes) -> dict[str, TensorMetadata]:
             # A corrupt size field must not turn into a huge allocation; the parser reports the short read.
             header = tensor_file.read(min(header_size, os.fstat(tensor_file.fileno()).st_size))
         source = size_field + header
+    header = read_safetensors_header(source)
+    attributes = header.get("__metadata__") or {}
     metadata = {}
-    for key, entry in read_safetensors_header(source).items():
+    for key, entry in header.items():
         if key != "__metadata__":
             start, end = entry["data_offsets"]
-            metadata[key] = TensorMetadata(shape=tuple(entry["shape"]), dtype=entry["dtype"], nbytes=end - start)
+            legacy_dtype = attributes.get(_COUNTER_DTYPE_PREFIX + key)
+            if entry["dtype"] != "F32" or legacy_dtype not in ("F16", "BF16"):
+                legacy_dtype = None
+            metadata[key] = TensorMetadata(tuple(entry["shape"]), entry["dtype"], end - start, legacy_dtype)
     return metadata
 
 

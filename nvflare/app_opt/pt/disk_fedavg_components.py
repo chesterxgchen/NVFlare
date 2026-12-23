@@ -20,6 +20,7 @@ import math
 import os
 import re
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
@@ -64,19 +65,29 @@ def _model_path(fl_ctx, name):
     return os.path.join(root, name)
 
 
-def _weighted_metadata(item, integral_dtype=None):
+def _weighted_metadata(item):
     if item.dtype.startswith(("F", "BF", "C")):
         return item
-    dtype = integral_dtype if integral_dtype is not None else get_pytorch_integral_accumulator_dtype()
-    return TensorMetadata(item.shape, safetensors_dtype(dtype), math.prod(item.shape) * dtype.itemsize)
+    dtype = get_pytorch_integral_accumulator_dtype()
+    default = torch.get_default_dtype()
+    legacy = safetensors_dtype(default) if default != dtype else None
+    return TensorMetadata(item.shape, safetensors_dtype(dtype), math.prod(item.shape) * dtype.itemsize, legacy)
 
 
-def _compatible_diff_metadata(base, update):
-    if _weighted_metadata(base) == _weighted_metadata(update):
-        return True
-    # Older checkpoints and updates promoted counters to the process default, even for FP16/BF16.
-    previous_dtype = torch.get_default_dtype()
-    return _weighted_metadata(base, previous_dtype) == _weighted_metadata(update, previous_dtype)
+def _diff_metadata(key, base, update):
+    """Predict the stored dtype of the base plus its weighted update."""
+    result = _weighted_metadata(update)
+    if base is not None and base.shape == update.shape:
+        expected = _weighted_metadata(base)
+        if expected == result:
+            return expected if expected.legacy_counter_dtype else result
+        # Previously, integral counters were promoted to the process default, even for FP16/BF16.
+        if result.legacy_counter_dtype == base.dtype:
+            return result
+        if expected.legacy_counter_dtype == update.dtype:
+            # An FP32 checkpoint stays FP32, but an integer base plus a half update stays half.
+            return base if base.legacy_counter_dtype else result
+    raise ValueError(f"DIFF tensor '{key}' does not match the global model")
 
 
 class DiskFedAvgAggregator(ModelAggregator):
@@ -153,6 +164,9 @@ class DiskFedAvgAggregator(ModelAggregator):
                 skipped.add(key)
                 continue
             item = ref.get_metadata()
+            # Only the server's checkpoint can establish a counter's promotion history.
+            if item.legacy_counter_dtype:
+                item = replace(item, legacy_counter_dtype=None)
             if key in self._metadata and item != self._metadata[key]:
                 raise ValueError(f"tensor '{key}' has different shape or dtype across contributions")
             metadata[key] = item
@@ -233,13 +247,11 @@ class DiskFedAvgAggregator(ModelAggregator):
                 base = model.get(ModelLearnableKey.WEIGHTS, {}) if model else {}
                 if not base or not all(isinstance(ref, _LazyRef) for ref in base.values()):
                     raise TypeError("disk-backed DIFF aggregation requires a lazy global model")
+                metadata = {key: base[key].get_metadata() for key in sorted(base)}
                 for key, item in self._metadata.items():
-                    if key not in base or not _compatible_diff_metadata(base[key].get_metadata(), item):
-                        raise ValueError(f"DIFF tensor '{key}' does not match the global model")
-            metadata = {
-                key: _weighted_metadata(self._metadata[key]) if key in self._metadata else base[key].get_metadata()
-                for key in sorted(base if self._params_type == ParamsType.DIFF else self._metadata)
-            }
+                    metadata[key] = _diff_metadata(key, metadata.get(key), item)
+            else:
+                metadata = {key: _weighted_metadata(self._metadata[key]) for key in sorted(self._metadata)}
             if not metadata:
                 raise ValueError("no tensors remain after exclusions")
             write_safetensors(next_path, metadata, self._tensors(metadata, base))
